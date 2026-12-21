@@ -27,7 +27,9 @@ data class SignalSpot(
     val primaryDbm: Int,
     val secondaryMetric: Int? = null, // SINR for cellular, link speed Mbps for wifi
     val bandOrChannel: String,
-    val score: Int
+    val score: Int,
+    val mapX: Float? = null,
+    val mapY: Float? = null
 )
 
 object RfLookupTables {

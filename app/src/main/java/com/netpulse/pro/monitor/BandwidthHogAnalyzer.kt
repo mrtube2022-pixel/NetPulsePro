@@ -55,7 +55,9 @@ object BandwidthHogAnalyzer {
                 )
             }
 
-            val nsm = context.getSystemService(Context.NETWORK_STATS_SERVICE) as? NetworkStatsManager
+            val nsm = runCatching {
+                context.getSystemService(Context.NETWORK_STATS_SERVICE) as? NetworkStatsManager
+            }.getOrNull()
                 ?: return@withContext BandwidthHogReport(hasUsagePermission = true, apps = emptyList())
 
             val endMs = System.currentTimeMillis()

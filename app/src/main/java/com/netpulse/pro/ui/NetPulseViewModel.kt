@@ -107,7 +107,7 @@ class NetPulseViewModel(app: Application) : AndroidViewModel(app) {
                 val visible = DnsCatalog.visibleCatalog(p.customResolvers, p.showRegionalPresets)
                 val active = visible.filter { it.id in p.activeResolverIds }
                     .ifEmpty { DnsCatalog.builtInResolvers.filter { it.enabledByDefault } }
-                SmartDnsEngine.shared.configure(active, p.fastestIpProbingEnabled)
+                SmartDnsEngine.shared.configure(active, p.fastestIpProbingEnabled, p.domesticSafeMode)
             }
         }
         startMonitoring()
@@ -125,6 +125,12 @@ class NetPulseViewModel(app: Application) : AndroidViewModel(app) {
                     cellularMonitor.refresh()
                     wifiMonitor.refresh()
                     updateConnectivityBadges()
+                }
+                if (tick % 6 == 0) {
+                    val sysDns = com.netpulse.pro.dns.SystemDnsDetector.detectSystemIpv4Dns(ctx)
+                    if (sysDns.isNotEmpty()) {
+                        SmartDnsEngine.shared.updateSystemDns(sysDns, resetCircuitBreakers = false)
+                    }
                 }
                 if (_sonarEnabled.value) {
                     val targetScore = if (_sonarTargetWifi.value) {
@@ -167,6 +173,11 @@ class NetPulseViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setProMode(enabled: Boolean) {
         viewModelScope.launch { prefsStore.setProMode(enabled) }
+    }
+
+    fun setDomesticSafeMode(enabled: Boolean) {
+        SmartDnsEngine.shared.domesticSafeMode = enabled
+        viewModelScope.launch { prefsStore.setDomesticSafeMode(enabled) }
     }
 
     /**
@@ -237,8 +248,15 @@ class NetPulseViewModel(app: Application) : AndroidViewModel(app) {
         wifiMonitor.triggerActiveScan()
     }
 
-    fun logCurrentSpot(label: String, isWifi: Boolean) {
+    fun logCurrentSpot(
+        label: String,
+        isWifi: Boolean,
+        mapX: Float? = null,
+        mapY: Float? = null
+    ) {
         val clean = label.trim().ifBlank { if (isWifi) "Wi-Fi Spot" else "Room Spot" }
+        val safeX = mapX?.takeIf { it.isFinite() }?.coerceIn(0.08f, 0.92f)
+        val safeY = mapY?.takeIf { it.isFinite() }?.coerceIn(0.10f, 0.90f)
         val spot = if (isWifi) {
             val w = wifi.value
             SignalSpot(
@@ -249,7 +267,9 @@ class NetPulseViewModel(app: Application) : AndroidViewModel(app) {
                 primaryDbm = w.rssiDbm ?: -100,
                 secondaryMetric = w.txLinkSpeedMbps,
                 bandOrChannel = if (w.channel > 0) "Ch ${w.channel}" else "—",
-                score = w.analysis.score
+                score = w.analysis.score,
+                mapX = safeX,
+                mapY = safeY
             )
         } else {
             val c = cellular.value
@@ -261,7 +281,9 @@ class NetPulseViewModel(app: Application) : AndroidViewModel(app) {
                 primaryDbm = c.rsrpDbm ?: -120,
                 secondaryMetric = c.sinrDb,
                 bandOrChannel = "${c.networkType} ${c.bandName.substringBefore(' ')}",
-                score = c.quality.score
+                score = c.quality.score,
+                mapX = safeX,
+                mapY = safeY
             )
         }
         viewModelScope.launch { prefsStore.addSignalSpot(spot) }
@@ -269,6 +291,11 @@ class NetPulseViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteSpot(id: String) {
         viewModelScope.launch { prefsStore.deleteSignalSpot(id) }
+    }
+
+    fun clearSpots(isWifi: Boolean) {
+        val type = if (isWifi) "WIFI" else "CELLULAR"
+        viewModelScope.launch { prefsStore.clearSignalSpots(type) }
     }
 
     fun toggleResolverSelection(id: String) {

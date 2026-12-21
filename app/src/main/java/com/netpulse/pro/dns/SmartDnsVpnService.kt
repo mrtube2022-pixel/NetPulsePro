@@ -7,6 +7,10 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -20,15 +24,19 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import java.io.FileInputStream
 import java.io.FileOutputStream
 
 /**
- * Hardened DNS-only VpnService.
- * ONLY routes packets addressed to 10.215.173.2/32 into the TUN interface.
- * Never installs a 0.0.0.0/0 default route, so web/gaming/video/speedtest traffic
- * stays completely native at full carrier/Wi-Fi speed.
+ * Hardened DNS-only VpnService with Domestic Split-Routing & ISP Failover:
+ * - ONLY routes packets addressed to 10.215.173.2/32 into the TUN interface (never 0.0.0.0/0).
+ * - Watches physical Wi-Fi / Cellular network changes via NetworkCallback so SystemDnsDetector
+ *   always feeds live ISP/modem DNS IPs to SmartDnsEngine and resets stale circuit breakers.
+ * - Bounds concurrent in-flight DNS queries via Semaphore(64) to prevent burst overload.
+ * - Excludes its own package AND calls protect(socket) on UDP sockets for loop-free safety.
  */
 class SmartDnsVpnService : VpnService() {
 
@@ -36,6 +44,8 @@ class SmartDnsVpnService : VpnService() {
     private var vpnInterface: ParcelFileDescriptor? = null
     private var packetLoopJob: Job? = null
     private val writeMutex = Mutex()
+    private val querySemaphore = Semaphore(permits = 64)
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -61,8 +71,58 @@ class SmartDnsVpnService : VpnService() {
         }
     }
 
+    private fun registerPhysicalNetworkWatcher() {
+        unregisterPhysicalNetworkWatcher()
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+
+        // Initial immediate detection before first DNS query
+        SmartDnsEngine.shared.updateSystemDns(
+            SystemDnsDetector.detectSystemIpv4Dns(this),
+            resetCircuitBreakers = true
+        )
+
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                refreshSystemDns(resetBreakers = true)
+            }
+
+            override fun onLinkPropertiesChanged(
+                network: Network,
+                linkProperties: android.net.LinkProperties
+            ) {
+                refreshSystemDns(resetBreakers = false)
+            }
+
+            override fun onLost(network: Network) {
+                refreshSystemDns(resetBreakers = true)
+            }
+        }
+        networkCallback = cb
+        runCatching { cm.registerNetworkCallback(request, cb) }
+    }
+
+    private fun unregisterPhysicalNetworkWatcher() {
+        val cb = networkCallback ?: return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        runCatching { cm?.unregisterNetworkCallback(cb) }
+        networkCallback = null
+    }
+
+    private fun refreshSystemDns(resetBreakers: Boolean) {
+        val ips = SystemDnsDetector.detectSystemIpv4Dns(this)
+        SmartDnsEngine.shared.updateSystemDns(ips, resetCircuitBreakers = resetBreakers)
+    }
+
     private fun startVpn() {
         if (vpnInterface != null && packetLoopJob?.isActive == true) return
+
+        registerPhysicalNetworkWatcher()
+        SmartDnsEngine.shared.setSocketProtector { sock -> runCatching { protect(sock) } }
 
         val builder = Builder()
             .setSession("NetPulse SmartDNS")
@@ -78,6 +138,8 @@ class SmartDnsVpnService : VpnService() {
 
         val pfd = runCatching { builder.establish() }.getOrNull()
         if (pfd == null) {
+            unregisterPhysicalNetworkWatcher()
+            SmartDnsEngine.shared.setSocketProtector(null)
             SmartDnsEngine.shared.setRunning(false, "Failed to establish DNS-only TUN interface")
             stopSelf()
             return
@@ -96,22 +158,28 @@ class SmartDnsVpnService : VpnService() {
                     val length = runCatching { input.read(readBuffer) }.getOrDefault(-1)
                     if (length <= 0) break
                     val parsed = DnsPacketCodec.parseIpv4UdpPacket(readBuffer, length) ?: continue
-                    if (parsed.dstPort != 53) continue
+                    if (parsed.dstPort != 53 || parsed.payload.size < 12) continue
 
-                    // Handle each DNS query concurrently so slow upstreams never block cache hits
+                    // Handle each DNS query concurrently with backpressure so bursts never exhaust resources
                     launch {
-                        val dnsReply = SmartDnsEngine.shared.resolve(parsed.payload)
-                        val ipUdpReply = DnsPacketCodec.buildIpv4UdpPacket(
-                            srcIp = parsed.dstIp,
-                            dstIp = parsed.srcIp,
-                            srcPort = parsed.dstPort,
-                            dstPort = parsed.srcPort,
-                            payload = dnsReply
-                        )
-                        writeMutex.withLock {
-                            runCatching {
-                                output.write(ipUdpReply)
-                                output.flush()
+                        querySemaphore.withPermit {
+                            val dnsReply = runCatching {
+                                SmartDnsEngine.shared.resolve(parsed.payload)
+                            }.getOrElse {
+                                DnsPacketCodec.buildServFailResponse(parsed.payload)
+                            }
+                            val ipUdpReply = DnsPacketCodec.buildIpv4UdpPacket(
+                                srcIp = parsed.dstIp,
+                                dstIp = parsed.srcIp,
+                                srcPort = parsed.dstPort,
+                                dstPort = parsed.srcPort,
+                                payload = dnsReply
+                            )
+                            writeMutex.withLock {
+                                runCatching {
+                                    output.write(ipUdpReply)
+                                    output.flush()
+                                }
                             }
                         }
                     }
@@ -123,6 +191,8 @@ class SmartDnsVpnService : VpnService() {
     }
 
     private fun stopVpn() {
+        unregisterPhysicalNetworkWatcher()
+        SmartDnsEngine.shared.setSocketProtector(null)
         packetLoopJob?.cancel()
         packetLoopJob = null
         runCatching { vpnInterface?.close() }
@@ -151,7 +221,7 @@ class SmartDnsVpnService : VpnService() {
                 "SmartDNS (DNS-Only)",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Local DNS-only acceleration status"
+                description = "Local DNS-only acceleration & domestic protection status"
                 setShowBadge(false)
             }
             mgr?.createNotificationChannel(channel)
@@ -173,11 +243,11 @@ class SmartDnsVpnService : VpnService() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
-            .setContentTitle("NetPulse SmartDNS")
-            .setContentText("DNS-only active • 10.215.173.2 (No full tunnel)")
+            .setContentTitle("NetPulse Active")
+            .setContentText("نت داخلی محافظت‌شده • فقط DNS (بدون تونل کامل)")
             .setContentIntent(openIntent)
             .setOngoing(true)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop / توقف", stopIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "توقف / Stop", stopIntent)
             .build()
     }
 

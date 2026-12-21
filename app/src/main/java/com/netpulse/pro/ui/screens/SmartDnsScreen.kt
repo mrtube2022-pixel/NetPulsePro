@@ -175,9 +175,9 @@ fun SmartDnsScreen(
                     MetricTile(s.dnsAvgMsLabel, String.format(Locale.US, "%.0f ms", stats.avgResolutionMs), NetPulseColors.VioletAccent, Modifier.weight(1f))
                 }
 
-                if (stats.isRunning && stats.lastDomain != "—") {
+                if (stats.isRunning) {
                     Text(
-                        "Last: ${stats.lastDomain} → ${stats.lastResolvedIp}",
+                        "Domestic direct: ${stats.domesticQueries} • Failover saves: ${stats.failoverSaves} • Last: ${stats.lastDomain} → ${stats.lastResolvedIp}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

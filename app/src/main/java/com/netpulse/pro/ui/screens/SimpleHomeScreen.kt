@@ -7,6 +7,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,13 +22,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.RocketLaunch
+import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SignalCellularAlt
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
@@ -49,12 +54,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.netpulse.pro.diagnostics.BenchmarkComparator
 import com.netpulse.pro.diagnostics.BenchmarkRecord
 import com.netpulse.pro.diagnostics.BenchmarkTag
+import com.netpulse.pro.dns.DnsLiveEvent
+import com.netpulse.pro.dns.DnsRouteType
+import com.netpulse.pro.dns.SmartDnsModeStatus
 import com.netpulse.pro.dns.SmartDnsStats
 import com.netpulse.pro.monitor.TrafficRateSnapshot
 import com.netpulse.pro.signal.CellularSnapshot
@@ -62,6 +72,7 @@ import com.netpulse.pro.signal.RadioModeHelper
 import com.netpulse.pro.signal.WifiSnapshot
 import com.netpulse.pro.ui.SimpleVerdictFormatter
 import com.netpulse.pro.ui.components.GlassCard
+import com.netpulse.pro.ui.components.MetricTile
 import com.netpulse.pro.ui.components.StatusBadge
 import com.netpulse.pro.ui.components.scoreColor
 import com.netpulse.pro.ui.i18n.AppLanguage
@@ -75,6 +86,7 @@ fun SimpleHomeScreen(
     wifi: WifiSnapshot,
     traffic: TrafficRateSnapshot,
     dnsStats: SmartDnsStats,
+    domesticSafeMode: Boolean,
     liveMonitorRunning: Boolean,
     quickOptimizing: Boolean,
     history: List<BenchmarkRecord>,
@@ -82,7 +94,9 @@ fun SimpleHomeScreen(
     onRequestPermissions: () -> Unit,
     onQuickOptimize: () -> Unit,
     onToggleWebBoost: (Boolean) -> Unit,
+    onToggleDomesticSafe: (Boolean) -> Unit,
     onToggleLiveMonitor: (Boolean) -> Unit,
+    onOpenHomeMap: (openWifi: Boolean) -> Unit,
     onOpenSignalFinder: (openWifi: Boolean) -> Unit,
     onOpenSpeedTab: () -> Unit
 ) {
@@ -97,7 +111,18 @@ fun SimpleHomeScreen(
         else -> cellular.quality.score
     }
     val signalWord = SimpleVerdictFormatter.signalLabel(primaryScore, isFa)
-    val accent = if (dnsStats.isRunning) NetPulseColors.EmeraldGood else scoreColor(primaryScore)
+
+    val statusColor = when (dnsStats.modeStatus) {
+        SmartDnsModeStatus.FAILOVER_ISP -> NetPulseColors.AmberWarn
+        SmartDnsModeStatus.DOMESTIC_PROTECTED, SmartDnsModeStatus.OPTIMAL_GLOBAL -> NetPulseColors.EmeraldGood
+        SmartDnsModeStatus.IDLE -> NetPulseColors.CyanPrimary
+    }
+    val statusBadgeText = when (dnsStats.modeStatus) {
+        SmartDnsModeStatus.FAILOVER_ISP -> s.liveStatusFailoverBadge
+        SmartDnsModeStatus.DOMESTIC_PROTECTED -> s.liveStatusProtectedBadge
+        SmartDnsModeStatus.OPTIMAL_GLOBAL -> s.liveStatusGlobalBadge
+        SmartDnsModeStatus.IDLE -> s.simpleBoostIdleLabel
+    }
 
     val latestBaseline = history.firstOrNull { it.tag == BenchmarkTag.BASELINE }
     val latestAfter = history.firstOrNull { it.tag == BenchmarkTag.AFTER }
@@ -121,7 +146,9 @@ fun SimpleHomeScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("simple_home_list"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -137,49 +164,61 @@ fun SimpleHomeScreen(
             }
         }
 
-        // Hero Pulse Boost Center
+        // 1. Clean 1-Tap Power & Optimization Center
         item {
             GlassCard {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    HeroBoostButton(
+                    HeroPowerButton(
                         isActive = dnsStats.isRunning,
                         isOptimizing = quickOptimizing,
-                        accent = accent,
+                        accent = if (dnsStats.isRunning) statusColor else NetPulseColors.CyanPrimary,
                         label = when {
                             quickOptimizing -> s.simpleBoostBtnRunning
-                            dnsStats.isRunning -> s.simpleBoostActiveLabel
-                            else -> s.simpleBoostBtnIdle
+                            dnsStats.isRunning -> if (isFa) "روشن • لمس برای توقف" else "ON • Tap to Stop"
+                            else -> if (isFa) "شروع و بهینه‌سازی" else "Start & Optimize"
                         },
                         onClick = {
-                            onQuickOptimize()
-                            if (!dnsStats.isRunning) {
+                            if (dnsStats.isRunning) {
+                                onToggleWebBoost(false)
+                            } else {
+                                onQuickOptimize()
                                 onToggleWebBoost(true)
                             }
                         }
                     )
 
                     StatusBadge(
-                        text = if (dnsStats.isRunning) s.simpleBoostActiveLabel else s.simpleBoostIdleLabel,
-                        color = if (dnsStats.isRunning) NetPulseColors.EmeraldGood else MaterialTheme.colorScheme.onSurfaceVariant
+                        text = statusBadgeText,
+                        color = if (dnsStats.isRunning) statusColor else MaterialTheme.colorScheme.onSurfaceVariant
                     )
+
+                    if (dnsStats.isRunning && !quickOptimizing) {
+                        TextButton(onClick = onQuickOptimize) {
+                            Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text(s.recheckFastestBtn, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Column(
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onOpenSignalFinder(wifi.isConnected) },
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(s.simpleSignalTitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
-                                signalWord,
-                                style = MaterialTheme.typography.titleLarge,
+                                if (primaryScore > 0) "$signalWord ($primaryScore%)" else signalWord,
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = scoreColor(primaryScore)
                             )
@@ -190,19 +229,21 @@ fun SimpleHomeScreen(
                             )
                         }
                         Column(
-                            modifier = Modifier.weight(1f).clickable { onOpenSpeedTab() },
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onOpenSpeedTab() },
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(s.simpleSpeedTitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
-                                String.format(Locale.US, "%.1f Mbps", traffic.rxMbps),
-                                style = MaterialTheme.typography.titleLarge,
+                                String.format(Locale.US, "↓ %.1f  ↑ %.1f", traffic.rxMbps, traffic.txMbps),
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = NetPulseColors.CyanPrimary
                             )
                             Text(
-                                if (wifi.isConnected) s.simpleWifiSignal else s.simpleSimSignal,
+                                if (wifi.isConnected) "${s.simpleWifiSignal} • Mbps" else "${s.simpleSimSignal} • Mbps",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -212,7 +253,109 @@ fun SimpleHomeScreen(
             }
         }
 
-        // Friendly Toggles Card
+        // Quick CTA to Dedicated Home Signal Map ("کجای خانه آنتن بهتر است؟")
+        item {
+            GlassCard(
+                modifier = Modifier.clickable { onOpenHomeMap(wifi.isConnected) },
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        color = NetPulseColors.CyanPrimary.copy(alpha = 0.18f),
+                        shape = CircleShape,
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.Home, null, tint = NetPulseColors.CyanPrimary)
+                        }
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(s.homeMapBestPlaceCta, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(s.homeMapBestPlaceDesc, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+
+        // 2. Real-Time Transparency Card ("What Is Happening Right Now?")
+        item {
+            GlassCard {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.Visibility, null, tint = statusColor)
+                    Text(s.liveStatusTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+
+                if (!dnsStats.isRunning) {
+                    Text(
+                        s.liveStatusOffMsg,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricTile(
+                            label = s.liveMetricFastestServer,
+                            value = if (dnsStats.fastestUpstreamMs > 0) "${dnsStats.fastestUpstreamName} (${dnsStats.fastestUpstreamMs}ms)" else dnsStats.activeUpstreamNames.firstOrNull() ?: "—",
+                            accent = NetPulseColors.CyanPrimary,
+                            modifier = Modifier.weight(1.3f)
+                        )
+                        MetricTile(
+                            label = s.liveMetricCacheCount,
+                            value = "${dnsStats.cacheHits}",
+                            accent = NetPulseColors.EmeraldGood,
+                            modifier = Modifier.weight(0.7f)
+                        )
+                    }
+
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricTile(
+                            label = s.liveMetricDomesticCount,
+                            value = "${dnsStats.domesticQueries}",
+                            accent = NetPulseColors.EmeraldGood,
+                            modifier = Modifier.weight(1f)
+                        )
+                        MetricTile(
+                            label = s.liveMetricFailoverCount,
+                            value = "${dnsStats.failoverSaves}",
+                            accent = if (dnsStats.failoverSaves > 0) NetPulseColors.AmberWarn else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    if (dnsStats.systemDnsIps.isNotEmpty() && domesticSafeMode) {
+                        Text(
+                            if (isFa) "مسیر امن داخلی (DNS شبکه شما): ${dnsStats.systemDnsIps.joinToString(" ، ")}"
+                            else "Domestic ISP route: ${dnsStats.systemDnsIps.joinToString(", ")}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    if (dnsStats.recentEvents.isEmpty()) {
+                        Text(
+                            s.liveStatusWaitingEvents,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            dnsStats.recentEvents.take(4).forEach { ev ->
+                                LiveEventRow(ev = ev)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Only 2 Essential Toggles (Clean & Safe)
         item {
             GlassCard {
                 Row(
@@ -226,16 +369,16 @@ fun SimpleHomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(
-                            Icons.Rounded.Public,
+                            Icons.Rounded.Shield,
                             null,
-                            tint = if (dnsStats.isRunning) NetPulseColors.EmeraldGood else MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = if (domesticSafeMode) NetPulseColors.EmeraldGood else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Column {
-                            Text(s.simpleWebBoostTitle, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                            Text(s.simpleWebBoostDesc, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(s.domesticSafeTitle, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                            Text(s.domesticSafeDesc, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    Switch(checked = dnsStats.isRunning, onCheckedChange = onToggleWebBoost)
+                    Switch(checked = domesticSafeMode, onCheckedChange = onToggleDomesticSafe)
                 }
 
                 Spacer(Modifier.height(4.dp))
@@ -265,7 +408,7 @@ fun SimpleHomeScreen(
             }
         }
 
-        // Friendly Before / After Proof Sentence
+        // Friendly Before / After Proof Sentence (only when both tests exist)
         if (latestBaseline != null && latestAfter != null) {
             item {
                 val delta = BenchmarkComparator.compare(latestBaseline, latestAfter)
@@ -280,70 +423,74 @@ fun SimpleHomeScreen(
             }
         }
 
-        // Plain-Language Action Cards (max 3 clear actionable items)
-        val actions = buildList<Triple<String, String, () -> Unit>> {
-            if (cellular.is3gFallback) {
-                add(
-                    Triple(
-                        if (isFa) "گوشی روی 3G قدیمی افتاده است" else "Phone dropped to older 3G",
-                        if (isFa) "برای سرعت و پایداری بیشتر، دکمه قفل 4G/5G را باز کنید." else "Open the safe 4G/5G lock option for steadier speed.",
-                        { showLockWarning = true }
-                    )
-                )
-            }
-            if (wifi.isConnected && wifi.analysis.shouldUpgradeTo5Ghz) {
-                add(
-                    Triple(
-                        if (isFa) "وای‌فای ۵ گیگاهرتز سریع‌تر در دسترس است" else "Faster 5 GHz Wi-Fi available",
-                        if (isFa) "به نام 5G وای‌فای خود وصل شوید تا تداخل کمتر و سرعت بالاتر بگیرید." else "Connect to your router's 5 GHz name for less crowding.",
-                        { onOpenSignalFinder(true) }
-                    )
-                )
-            }
-            if (primaryScore in 1..54) {
-                add(
-                    Triple(
-                        if (isFa) "آنتن این نقطه ضعیف است" else "Reception here is weak",
-                        if (isFa) "وارد آنتن‌یاب شوید و با بوق راهنما جای قوی‌تری در خانه پیدا کنید." else "Open Signal Finder and use the audio guide to find a stronger spot.",
-                        { onOpenSignalFinder(wifi.isConnected) }
-                    )
-                )
-            }
-        }.take(3)
-
-        item {
-            Text(s.simpleRecommendedTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        }
-
-        if (actions.isEmpty()) {
+        // 4. Smart Warnings ONLY When Action Is Actually Needed
+        if (cellular.is3gFallback) {
             item {
-                GlassCard {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Icon(Icons.Rounded.Bolt, null, tint = NetPulseColors.EmeraldGood)
-                        Text(
-                            if (isFa) "همه‌چیز در وضعیت خوبی است! برای سنجش دقیق‌تر می‌توانید وارد تب سرعت شوید." else "Everything looks good! Tap Speed to run a real check.",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
+                GlassCard(
+                    modifier = Modifier.clickable { showLockWarning = true },
+                    containerColor = NetPulseColors.RoseAlert.copy(alpha = 0.12f)
+                ) {
+                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(Icons.Rounded.SignalCellularAlt, null, tint = NetPulseColors.RoseAlert)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                if (isFa) "گوشی روی 3G قدیمی افتاده است" else "Phone dropped to older 3G",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = NetPulseColors.RoseAlert
+                            )
+                            Text(
+                                if (isFa) "لمس کنید تا منوی امن قفل 4G/5G باز شود." else "Tap to open the safe 4G/5G mode menu.",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
                     }
                 }
             }
-        } else {
-            actions.forEach { (title, body, onClick) ->
-                item {
-                    GlassCard(
-                        modifier = Modifier.clickable(onClick = onClick),
-                        containerColor = NetPulseColors.AmberWarn.copy(alpha = 0.10f)
-                    ) {
-                        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Icon(
-                                if (title.contains("5")) Icons.Rounded.Wifi else Icons.Rounded.SignalCellularAlt,
-                                null,
-                                tint = NetPulseColors.AmberWarn
+        }
+        if (wifi.isConnected && wifi.analysis.shouldUpgradeTo5Ghz) {
+            item {
+                GlassCard(
+                    modifier = Modifier.clickable { onOpenSignalFinder(true) },
+                    containerColor = NetPulseColors.AmberWarn.copy(alpha = 0.12f)
+                ) {
+                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(Icons.Rounded.Wifi, null, tint = NetPulseColors.AmberWarn)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                if (isFa) "وای‌فای ۵ گیگاهرتز سریع‌تر در دسترس است" else "Faster 5 GHz Wi-Fi available",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = NetPulseColors.AmberWarn
                             )
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = NetPulseColors.AmberWarn)
-                                Text(body, style = MaterialTheme.typography.bodyMedium)
-                            }
+                            Text(
+                                if (isFa) "به نام 5G وای‌فای وصل شوید تا سرعت بهتر شود." else "Switch to the 5 GHz name for cleaner speed.",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (primaryScore in 1..50) {
+            item {
+                GlassCard(
+                    modifier = Modifier.clickable { onOpenSignalFinder(wifi.isConnected) },
+                    containerColor = NetPulseColors.AmberWarn.copy(alpha = 0.10f)
+                ) {
+                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(Icons.Rounded.Bolt, null, tint = NetPulseColors.AmberWarn)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                if (isFa) "آنتن این نقطه ضعیف است" else "Reception here is weak",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = NetPulseColors.AmberWarn
+                            )
+                            Text(
+                                if (isFa) "وارد آنتن‌یاب شوید و با بوق راهنما جای قوی‌تری پیدا کنید." else "Open Signal Finder to locate a stronger spot.",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
                         }
                     }
                 }
@@ -353,7 +500,46 @@ fun SimpleHomeScreen(
 }
 
 @Composable
-private fun HeroBoostButton(
+private fun LiveEventRow(ev: DnsLiveEvent) {
+    val s = LocalAppStrings.current
+    val (badgeText, badgeColor) = when (ev.routeType) {
+        DnsRouteType.CACHE -> s.routeBadgeCache to NetPulseColors.EmeraldGood
+        DnsRouteType.DOMESTIC -> s.routeBadgeDomestic to NetPulseColors.CyanPrimary
+        DnsRouteType.GLOBAL -> s.routeBadgeGlobal to NetPulseColors.VioletAccent
+        DnsRouteType.FAILOVER, DnsRouteType.STALE_CACHE -> s.routeBadgeFailover to NetPulseColors.AmberWarn
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = ev.domain,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(end = 8.dp)
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            StatusBadge(badgeText, badgeColor)
+            Text(
+                text = "${ev.latencyMs}ms",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun HeroPowerButton(
     isActive: Boolean,
     isOptimizing: Boolean,
     accent: Color,
@@ -362,10 +548,10 @@ private fun HeroBoostButton(
 ) {
     val transition = rememberInfiniteTransition(label = "hero_pulse")
     val pulse by transition.animateFloat(
-        initialValue = 0.85f,
+        initialValue = 0.86f,
         targetValue = 1.0f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isOptimizing) 700 else 1600, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = if (isOptimizing) 650 else 1700, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "pulse_radius"
@@ -373,7 +559,7 @@ private fun HeroBoostButton(
 
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier.size(180.dp)
+        modifier = Modifier.size(168.dp)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val maxR = size.minDimension / 2f
@@ -388,7 +574,7 @@ private fun HeroBoostButton(
         }
         Surface(
             modifier = Modifier
-                .size(126.dp)
+                .size(120.dp)
                 .clip(CircleShape)
                 .clickable(enabled = !isOptimizing, onClick = onClick),
             shape = CircleShape,
@@ -401,16 +587,16 @@ private fun HeroBoostButton(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Icon(
-                    imageVector = if (isActive) Icons.Rounded.CheckCircle else Icons.Rounded.RocketLaunch,
+                    imageVector = Icons.Rounded.PowerSettingsNew,
                     contentDescription = label,
                     tint = Color.White,
                     modifier = Modifier.size(34.dp)
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
                 Text(
                     text = label,
                     color = Color.White,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
                     maxLines = 2

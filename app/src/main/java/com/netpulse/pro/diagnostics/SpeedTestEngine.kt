@@ -71,7 +71,7 @@ class SpeedTestEngine(
         try {
             _state.value = SpeedTestState(phase = SpeedTestPhase.PING, progress = 0.05f)
 
-            // 1. Idle Ping + Jitter + Loss (1 warmup + 8 measured probes)
+            // 1. Warmup + Idle Ping + Jitter + Loss
             val pingEndpoint = pingEndpoints.firstOrNull { probeRttMs(it) != null }
                 ?: run {
                     _state.value = SpeedTestState(
@@ -80,6 +80,8 @@ class SpeedTestEngine(
                     )
                     return@withContext null
                 }
+            // Extra warmup on the same keep-alive connection so TCP/TLS setup doesn't skew idle RTT
+            probeRttMs(pingEndpoint)
 
             val pingSamples = mutableListOf<Double>()
             var failures = 0
@@ -93,7 +95,7 @@ class SpeedTestEngine(
                 }
                 _state.value = _state.value.copy(
                     progress = 0.05f + ((i + 1).toFloat() / totalProbes) * 0.15f,
-                    idlePingMs = if (pingSamples.isNotEmpty()) pingSamples.average() else 0.0
+                    idlePingMs = if (pingSamples.isNotEmpty()) pingSamples.sorted()[pingSamples.size / 2] else 0.0
                 )
                 delay(80)
             }
@@ -106,7 +108,8 @@ class SpeedTestEngine(
                 return@withContext null
             }
 
-            val idlePing = pingSamples.average()
+            val sortedPings = pingSamples.sorted()
+            val idlePing = sortedPings[sortedPings.size / 2]
             val jitter = if (pingSamples.size >= 2) {
                 pingSamples.zipWithNext { a, b -> abs(b - a) }.average()
             } else 0.0

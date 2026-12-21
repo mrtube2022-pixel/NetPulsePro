@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.RocketLaunch
@@ -63,6 +64,7 @@ import com.netpulse.pro.ui.i18n.LocalAppStrings
 import com.netpulse.pro.ui.i18n.stringsFor
 import com.netpulse.pro.ui.screens.DashboardScreen
 import com.netpulse.pro.ui.screens.DiagnosticsScreen
+import com.netpulse.pro.ui.screens.HomeSignalMapScreen
 import com.netpulse.pro.ui.screens.SignalRadarScreen
 import com.netpulse.pro.ui.screens.SimpleHomeScreen
 import com.netpulse.pro.ui.screens.SimpleSignalFinderScreen
@@ -248,8 +250,9 @@ private fun NetPulseApp(viewModel: NetPulseViewModel) {
                         val tabs = if (!prefs.proMode) {
                             listOf(
                                 Triple(0, appStrings.simpleTabBoost, Icons.Rounded.RocketLaunch),
-                                Triple(1, appStrings.simpleTabSignal, Icons.Rounded.Radar),
-                                Triple(2, appStrings.simpleTabSpeed, Icons.Rounded.Speed)
+                                Triple(1, appStrings.simpleTabHomeMap, Icons.Rounded.Home),
+                                Triple(2, appStrings.simpleTabSignal, Icons.Rounded.Radar),
+                                Triple(3, appStrings.simpleTabSpeed, Icons.Rounded.Speed)
                             )
                         } else {
                             listOf(
@@ -260,12 +263,14 @@ private fun NetPulseApp(viewModel: NetPulseViewModel) {
                                 Triple(4, appStrings.tabTurbo, Icons.Rounded.Bolt)
                             )
                         }
-                        val safeSelected = if (!prefs.proMode && selectedTab > 2) 0 else selectedTab
+                        val safeSelected = if (!prefs.proMode && selectedTab > 3) 0 else selectedTab
                         tabs.forEach { (idx, label, icon) ->
                             NavigationBarItem(
                                 selected = safeSelected == idx,
                                 onClick = {
-                                    if (safeSelected == 1 && idx != 1) viewModel.stopSonarIfLeaving()
+                                    val oldUsesSonar = if (!prefs.proMode) safeSelected in listOf(1, 2) else safeSelected == 1
+                                    val newUsesSonar = if (!prefs.proMode) idx in listOf(1, 2) else idx == 1
+                                    if (oldUsesSonar && !newUsesSonar) viewModel.stopSonarIfLeaving()
                                     selectedTab = idx
                                 },
                                 icon = { Icon(icon, contentDescription = label) },
@@ -282,7 +287,21 @@ private fun NetPulseApp(viewModel: NetPulseViewModel) {
                 ) {
                     if (!prefs.proMode) {
                         when (selectedTab) {
-                            1 -> SimpleSignalFinderScreen(
+                            1 -> HomeSignalMapScreen(
+                                cellular = cellular,
+                                wifi = wifi,
+                                spots = prefs.signalSpots,
+                                sonarEnabled = sonarEnabled,
+                                showWifiInitially = openWifiSubTab,
+                                onToggleSonar = { en, isWifi -> viewModel.toggleSonar(en, isWifi) },
+                                onRefreshWifi = { viewModel.refreshWifiScan() },
+                                onSaveSpot = { label, isWifi, mapX, mapY ->
+                                    viewModel.logCurrentSpot(label, isWifi, mapX, mapY)
+                                },
+                                onDeleteSpot = { viewModel.deleteSpot(it) },
+                                onClearSpots = { viewModel.clearSpots(it) }
+                            )
+                            2 -> SimpleSignalFinderScreen(
                                 cellular = cellular,
                                 wifi = wifi,
                                 spots = prefs.signalSpots,
@@ -293,7 +312,7 @@ private fun NetPulseApp(viewModel: NetPulseViewModel) {
                                 onLogSpot = { label, isWifi -> viewModel.logCurrentSpot(label, isWifi) },
                                 onDeleteSpot = { viewModel.deleteSpot(it) }
                             )
-                            2 -> SimpleSpeedScreen(
+                            3 -> SimpleSpeedScreen(
                                 speedState = speedState,
                                 history = prefs.benchmarkHistory,
                                 wifiConnected = wifiConnected,
@@ -310,6 +329,7 @@ private fun NetPulseApp(viewModel: NetPulseViewModel) {
                                 wifi = wifi,
                                 traffic = traffic,
                                 dnsStats = dnsStats,
+                                domesticSafeMode = prefs.domesticSafeMode,
                                 liveMonitorRunning = liveRunning,
                                 quickOptimizing = quickOptimizing,
                                 history = prefs.benchmarkHistory,
@@ -317,12 +337,17 @@ private fun NetPulseApp(viewModel: NetPulseViewModel) {
                                 onRequestPermissions = { permLauncher.launch(requiredPermissions) },
                                 onQuickOptimize = { viewModel.runQuickAutoOptimize() },
                                 onToggleWebBoost = toggleSmartDns,
+                                onToggleDomesticSafe = { viewModel.setDomesticSafeMode(it) },
                                 onToggleLiveMonitor = { viewModel.toggleLiveNotification(it) },
-                                onOpenSignalFinder = { openWifi ->
+                                onOpenHomeMap = { openWifi ->
                                     openWifiSubTab = openWifi
                                     selectedTab = 1
                                 },
-                                onOpenSpeedTab = { selectedTab = 2 }
+                                onOpenSignalFinder = { openWifi ->
+                                    openWifiSubTab = openWifi
+                                    selectedTab = 2
+                                },
+                                onOpenSpeedTab = { selectedTab = 3 }
                             )
                         }
                     } else {

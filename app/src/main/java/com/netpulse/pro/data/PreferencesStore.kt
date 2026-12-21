@@ -24,6 +24,7 @@ data class UserPreferences(
     val language: AppLanguage = AppLanguage.FA,
     val themeMode: ThemeMode = ThemeMode.DARK,
     val proMode: Boolean = false,
+    val domesticSafeMode: Boolean = true,
     val activeResolverIds: Set<String> = setOf("cloudflare", "google", "quad9"),
     val showRegionalPresets: Boolean = false,
     val fastestIpProbingEnabled: Boolean = true,
@@ -43,6 +44,7 @@ class PreferencesStore(private val context: Context) {
         val LANGUAGE = stringPreferencesKey("language")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val PRO_MODE = booleanPreferencesKey("pro_mode")
+        val DOMESTIC_SAFE_MODE = booleanPreferencesKey("domestic_safe_mode")
         val ACTIVE_RESOLVERS = stringSetPreferencesKey("active_resolvers")
         val SHOW_REGIONAL = booleanPreferencesKey("show_regional_presets")
         val FASTEST_IP_PROBE = booleanPreferencesKey("fastest_ip_probe")
@@ -61,6 +63,7 @@ class PreferencesStore(private val context: Context) {
         } ?: ThemeMode.DARK
 
         val proMode = prefs[Keys.PRO_MODE] ?: false
+        val domesticSafeMode = prefs[Keys.DOMESTIC_SAFE_MODE] ?: true
         val activeResolvers = prefs[Keys.ACTIVE_RESOLVERS] ?: setOf("cloudflare", "google", "quad9")
         val showRegional = prefs[Keys.SHOW_REGIONAL] ?: false
         val fastestIpProbe = prefs[Keys.FASTEST_IP_PROBE] ?: true
@@ -81,6 +84,7 @@ class PreferencesStore(private val context: Context) {
             language = lang,
             themeMode = theme,
             proMode = proMode,
+            domesticSafeMode = domesticSafeMode,
             activeResolverIds = activeResolvers,
             showRegionalPresets = showRegional,
             fastestIpProbingEnabled = fastestIpProbe,
@@ -100,6 +104,10 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun setProMode(enabled: Boolean) {
         context.dataStore.edit { it[Keys.PRO_MODE] = enabled }
+    }
+
+    suspend fun setDomesticSafeMode(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.DOMESTIC_SAFE_MODE] = enabled }
     }
 
     suspend fun setActiveResolvers(ids: Set<String>) {
@@ -154,6 +162,16 @@ class PreferencesStore(private val context: Context) {
                 ?.let { runCatching { json.decodeFromString<List<SignalSpot>>(it) }.getOrNull() }
                 ?: emptyList()
             val updated = current.filterNot { it.id == id }
+            prefs[Keys.SIGNAL_SPOTS_JSON] = json.encodeToString(updated)
+        }
+    }
+
+    suspend fun clearSignalSpots(type: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.SIGNAL_SPOTS_JSON]
+                ?.let { runCatching { json.decodeFromString<List<SignalSpot>>(it) }.getOrNull() }
+                ?: emptyList()
+            val updated = current.filterNot { it.type == type }
             prefs[Keys.SIGNAL_SPOTS_JSON] = json.encodeToString(updated)
         }
     }

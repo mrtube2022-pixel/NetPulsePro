@@ -130,7 +130,7 @@ class DualLinkDownloadService : Service() {
             var raf: RandomAccessFile? = null
 
             try {
-                if (effectiveTotal > 0 && supportsRanges) {
+                if (effectiveTotal > 0 && (supportsRanges || isProofMode)) {
                     if (destFile != null) {
                         raf = RandomAccessFile(destFile, "rw")
                         raf.setLength(effectiveTotal)
@@ -164,7 +164,7 @@ class DualLinkDownloadService : Service() {
                                 val buf = ByteArray(32 * 1024)
                                 while (isActive) {
                                     val chunk = scheduler.nextChunk() ?: break
-                                    val ok = downloadChunk(client, url, chunk, buf, raf, fileMutex) { n ->
+                                    val ok = downloadChunk(client, url, chunk, buf, raf, fileMutex, isProofMode) { n ->
                                         totalBytesDone.addAndGet(n)
                                         if (isWifi) wifiBytes.addAndGet(n) else cellBytes.addAndGet(n)
                                     }
@@ -234,15 +234,23 @@ class DualLinkDownloadService : Service() {
         buf: ByteArray,
         raf: RandomAccessFile?,
         fileMutex: Mutex,
+        isProofMode: Boolean,
         onBytes: (Long) -> Unit
     ): Boolean {
         return runCatching {
-            val req = Request.Builder()
-                .url(url)
-                .header("Range", "bytes=${chunk.startInclusive}-${chunk.endInclusive}")
-                .build()
+            val req = if (isProofMode) {
+                Request.Builder()
+                    .url("https://speed.cloudflare.com/__down?bytes=${chunk.sizeBytes}")
+                    .build()
+            } else {
+                Request.Builder()
+                    .url(url)
+                    .header("Range", "bytes=${chunk.startInclusive}-${chunk.endInclusive}")
+                    .build()
+            }
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful && resp.code != 206) return@runCatching false
+                if (isProofMode && !resp.isSuccessful) return@runCatching false
+                if (!isProofMode && resp.code != 206) return@runCatching false
                 val stream = resp.body?.byteStream() ?: return@runCatching false
                 var cursor = chunk.startInclusive
                 while (true) {
@@ -269,9 +277,9 @@ class DualLinkDownloadService : Service() {
             client.newCall(req).execute().use { resp ->
                 val len = resp.header("Content-Length")?.toLongOrNull() ?: -1L
                 val ranges = resp.header("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true
-                len to (ranges || url.contains("speed.cloudflare.com"))
+                len to ranges
             }
-        }.getOrDefault(-1L to url.contains("speed.cloudflare.com"))
+        }.getOrDefault(-1L to false)
     }
 
     private fun publishProgress(
