@@ -1,0 +1,29 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer signal arc -->
+    <path
+        android:pathData="M30,48 A26,26 0 0,1 78,48"
+        android:strokeColor="#06B6D4"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round" />
+    <!-- Middle signal arc -->
+    <path
+        android:pathData="M37,54 A19,19 0 0,1 71,54"
+        android:strokeColor="#22D3EE"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round" />
+    <!-- Speed pulse waveform -->
+    <path
+        android:pathData="M28,64 L40,64 L46,50 L54,74 L62,56 L68,64 L80,64"
+        android:strokeColor="#10B981"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Center anchor node -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,43a4,4 0 1,0 0,8a4,4 0 1,0 0,-8z" />
+</vector>
